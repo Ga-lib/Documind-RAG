@@ -24,3 +24,6 @@ groq==0.15.0
 
 # --- Utilities ---
 requests==2.32.3
+
+# --- Database ---
+psycopg[binary]==3.3.11

@@ -7,7 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from app.api.dependencies import get_document_service
 from app.config.settings import settings
 from app.models.schemas import UploadResponse
-from app.services.supabase_document_service import SupabaseDocumentService
+from app.database import DatabaseUnavailable
+from app.services.user_document_service import UserDocumentService
+from app.utils.exceptions import DocumentError
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -18,7 +20,7 @@ MAX_UPLOAD_BYTES = settings.max_file_size_mb * 1024 * 1024
 @router.post("/upload", response_model=UploadResponse)
 def upload_document(
     file: UploadFile,
-    service: SupabaseDocumentService = Depends(get_document_service),
+    service: UserDocumentService = Depends(get_document_service),
 ):
     # Treat both POSIX and Windows path separators as untrusted filename input.
     original_name = (file.filename or "").replace("\\", "/")
@@ -48,12 +50,14 @@ def upload_document(
             chunks_created=count,
             message=f"'{filename}' indexed with {count} chunks.",
         )
-    except HTTPException:
+    except (HTTPException, DatabaseUnavailable):
         raise
+    except DocumentError as exc:
+        raise HTTPException(422, "No readable text was found in this PDF. Scanned or damaged files are not supported.") from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     except Exception as exc:
-        logger.exception("Supabase PDF upload failed")
+        logger.exception("PDF upload failed")
         raise HTTPException(
             502, "Could not store or index this PDF. Please retry."
         ) from exc

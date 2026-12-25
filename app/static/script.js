@@ -12,155 +12,96 @@ const askForm = document.getElementById("askForm");
 const questionInput = document.getElementById("questionInput");
 const askButton = document.getElementById("askButton");
 
-let supabaseClient = null;
+const SESSION_KEY = "documind_session";
+const authStatus = document.getElementById("authStatus");
+const authForm = document.getElementById("authForm");
+const authEmail = document.getElementById("authEmail");
+const authPassword = document.getElementById("authPassword");
+const authSubmit = document.getElementById("authSubmit");
+const authToggle = document.getElementById("authToggle");
+const authSignout = document.getElementById("authSignout");
+const SIGNED_OUT_TEXT = "Sign in or create an account to access private documents.";
 let currentSession = null;
-const authStatus = document.getElementById('authStatus');
-const authForm = document.getElementById('authForm');
-const authEmail = document.getElementById('authEmail');
-const authPassword = document.getElementById('authPassword');
-const authSubmit = document.getElementById('authSubmit');
-const authToggle = document.getElementById('authToggle');
-const authSignout = document.getElementById('authSignout');
-let authMode = 'signin';
-let recoveryMode = false;
-let resetRequestMode = false;
-const authForgot = document.getElementById('authForgot');
-const authRecoveryPanel = document.getElementById('authRecoveryPanel');
-const authNewPassword = document.getElementById('authNewPassword');
-const authConfirmPassword = document.getElementById('authConfirmPassword');
-const authUpdatePassword = document.getElementById('authUpdatePassword');
+let authMode = "login";
 
-function updateAuthUI() {
-  const signed = Boolean(currentSession && currentSession.access_token);
-  if (authRecoveryPanel) authRecoveryPanel.hidden = !recoveryMode;
-  if (authForm) authForm.hidden = signed || recoveryMode;
-  if (authSignout) authSignout.hidden = !signed || recoveryMode;
-  if (authStatus) {
-    authStatus.textContent = recoveryMode
-      ? 'Choose a new password for your account.'
-      : signed
-        ? 'Signed in: ' + (currentSession.user.email || 'account')
-        : 'Sign in or create an account to access private documents.';
+function setSession(session) {
+  currentSession = session;
+  try {
+    if (session) localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    else localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // Storage can be blocked. The session then lasts until the page closes.
   }
-  if (!signed) clearDocuments();
+  authForm.hidden = Boolean(session);
+  authSignout.hidden = !session;
+  authStatus.textContent = session ? "Signed in: " + session.user.email : SIGNED_OUT_TEXT;
+  if (!session) {
+    docList.innerHTML = '<li class="text-sm italic text-slate-500">Sign in to see your documents.</li>';
+    docFilter.innerHTML = '<option value="">All documents</option>';
+  }
 }
-function clearDocuments() {
-  if (docList) docList.innerHTML = '<li class="text-sm italic text-slate-500">Sign in to see your documents.</li>';
-  if (docFilter) docFilter.innerHTML = '<option value="">All documents</option>';
-}
+
 function setAuthMode(mode) {
   authMode = mode;
-  resetRequestMode = mode === 'reset';
-  authPassword.hidden = resetRequestMode;
-  authPassword.required = !resetRequestMode;
-  authToggle.hidden = false;
-  authForgot.hidden = resetRequestMode || mode === 'signup';
-  authSubmit.textContent = mode === 'signup' ? 'Create account' : mode === 'reset' ? 'Send reset link' : 'Sign in';
-  authToggle.textContent = mode === 'signin' ? 'Create account' : mode === 'reset' ? 'Back to sign in' : 'I already have an account';
-  if (authStatus) authStatus.textContent = mode === 'reset'
-    ? 'Enter your account email. We will send a reset link if an account matches.'
-    : mode === 'signup'
-      ? 'Create an account with your email and a password.'
-      : 'Sign in or create an account to access private documents.';
+  const signup = mode === "signup";
+  authSubmit.textContent = signup ? "Create account" : "Sign in";
+  authToggle.textContent = signup ? "I already have an account" : "Create account";
+  authPassword.autocomplete = signup ? "new-password" : "current-password";
+  authStatus.textContent = signup ? "Create an account with your email and a password." : SIGNED_OUT_TEXT;
 }
-authToggle && authToggle.addEventListener('click', () => setAuthMode(authMode === 'signin' ? 'signup' : 'signin'));
-authForgot && authForgot.addEventListener('click', () => setAuthMode('reset'));
 
-async function initAuth() {
+function initAuth() {
+  let saved = null;
   try {
-    const cfg = await (await fetch('/config')).json();
-    if (!cfg.supabase_url || !cfg.supabase_anon_key || !window.supabase) throw new Error('Auth configuration unavailable');
-    const recoveryRedirect = new URLSearchParams(window.location.hash.slice(1)).get('type') === 'recovery';
-    supabaseClient = window.supabase.createClient(cfg.supabase_url, cfg.supabase_anon_key);
-    recoveryMode = recoveryRedirect;
-    const state = await supabaseClient.auth.getSession();
-    currentSession = state.data.session;
-    updateAuthUI();
-    supabaseClient.auth.onAuthStateChange((event, session) => {
-      currentSession = session;
-      if (event === 'PASSWORD_RECOVERY') {
-        recoveryMode = true;
-        if (authStatus) authStatus.textContent = 'Choose a new password for your account.';
-      } else if (event === 'SIGNED_OUT') {
-        recoveryMode = false;
-      }
-      updateAuthUI();
-      if (session && !recoveryMode) loadDocuments();
-      else if (!session) clearDocuments();
-    });
-  } catch (e) {
-    if (authStatus) authStatus.textContent = e.message || 'Could not initialize secure sign-in.';
+    saved = JSON.parse(localStorage.getItem(SESSION_KEY));
+  } catch {
+    // Blocked or damaged storage means signed out.
   }
+  setSession(saved && saved.access_token && saved.user ? saved : null);
+  if (currentSession) loadDocuments();
 }
 
-authForm && authForm.addEventListener('submit', async (e) => {
+authToggle.addEventListener("click", () => setAuthMode(authMode === "login" ? "signup" : "login"));
+
+authForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!supabaseClient) { authStatus.textContent = 'Secure sign-in is not ready. Refresh and try again.'; return; }
   authSubmit.disabled = true;
+  authStatus.textContent = "Connecting...";
   try {
-    const email = authEmail.value.trim();
-    if (resetRequestMode) {
-      const { error } = await supabaseClient.auth.resetPasswordForEmail(email, {
-        redirectTo: window.location.origin,
-      });
-      if (error) throw error;
-      authStatus.textContent = 'If an account exists for this email, a password reset link has been sent. Check your inbox and spam folder.';
-      authSubmit.textContent = 'Send another link';
-      return;
+    const res = await fetch(`${API_BASE}/auth/${authMode}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: authEmail.value, password: authPassword.value }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(typeof data.detail === "string" ? data.detail : "Check your email and password, then try again.");
     }
-    const creds = { email, password: authPassword.value };
-    const result = authMode === 'signin'
-      ? await supabaseClient.auth.signInWithPassword(creds)
-      : await supabaseClient.auth.signUp({ ...creds, options: { emailRedirectTo: window.location.origin } });
-    if (result.error) throw result.error;
-    if (authMode === 'signup' && !result.data.session) {
-      authStatus.textContent = 'Check your email to confirm your account, then sign in.';
-    } else {
-      currentSession = result.data.session;
-      updateAuthUI();
-      await loadDocuments();
-    }
-  } catch (e) {
-    authStatus.textContent = e.message || 'Authentication failed.';
+    authPassword.value = "";
+    setSession(data);
+    await loadDocuments();
+  } catch (err) {
+    authStatus.textContent = err instanceof TypeError ? "Could not reach the server. Please try again in a minute." : err.message;
   } finally {
     authSubmit.disabled = false;
   }
 });
 
-authUpdatePassword && authUpdatePassword.addEventListener('click', async () => {
-  const password = authNewPassword.value;
-  if (password.length < 8) {
-    authStatus.textContent = 'Use a password with at least 8 characters.';
-    return;
-  }
-  if (password !== authConfirmPassword.value) {
-    authStatus.textContent = 'The passwords do not match.';
-    return;
-  }
-  authUpdatePassword.disabled = true;
-  try {
-    const { error } = await supabaseClient.auth.updateUser({ password });
-    if (error) throw error;
-    recoveryMode = false;
-    resetRequestMode = false;
-    window.history.replaceState(null, document.title, window.location.pathname + window.location.search);
-    authNewPassword.value = '';
-    authConfirmPassword.value = '';
-    authPassword.value = '';
-    updateAuthUI();
-    authStatus.textContent = 'Password updated. You are now signed in.';
-    await loadDocuments();
-  } catch (e) {
-    authStatus.textContent = e.message || 'Could not update your password. Request a new reset link and try again.';
-  } finally {
-    authUpdatePassword.disabled = false;
-  }
+authSignout.addEventListener("click", async () => {
+  await apiFetch(`${API_BASE}/auth/logout`, { method: "POST" }).catch(() => {});
+  setSession(null);
 });
 
-authSignout && authSignout.addEventListener('click', async () => {
-  if (supabaseClient) await supabaseClient.auth.signOut();
-});
-async function apiFetch(url, options = {}) { const headers = new Headers(options.headers || {}); if (currentSession && currentSession.access_token) headers.set('Authorization', 'Bearer ' + currentSession.access_token); return fetch(url, {...options, headers}); }
+async function apiFetch(url, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (currentSession) headers.set("Authorization", "Bearer " + currentSession.access_token);
+  const res = await fetch(url, { ...options, headers });
+  if (res.status === 401 && currentSession) {
+    setSession(null);
+    authStatus.textContent = "Your session expired. Please sign in again.";
+  }
+  return res;
+}
 
 async function checkHealth() {
   try {

@@ -6,20 +6,20 @@ DocuMind RAG is a PDF question-answering application. Users sign in, upload PDFs
 
 - **Frontend:** lightweight responsive browser UI served by FastAPI
 - **API:** FastAPI with authenticated document and question-answering routes
-- **Authentication:** Supabase Auth; API requests carry the signed-in user's access token
-- **File storage:** private Supabase Storage bucket
-- **Metadata and vectors:** Supabase Postgres with pgvector and row-level security
+- **Authentication:** email and password accounts; API requests carry a revocable session token
+- **Documents and vectors:** Postgres with pgvector (the live app uses Neon's free plan, which sleeps when idle and wakes on the next request)
 - **Embeddings:** FastEmbed / ONNX Runtime to keep the service's memory footprint small
 - **Generation:** Groq API (configured through `GROQ_MODEL`)
 
-Document and chunk queries are scoped to the authenticated user. The vector-search function only returns chunks belonging to that user and to documents in the `ready` state.
+Document and chunk queries are scoped to the authenticated user. Vector search only returns chunks belonging to that user. The PDF itself is not kept after its text is indexed.
 
 ## Features
 
-- Email sign-up, sign-in, and sign-out through Supabase Auth
+- Email sign-up, sign-in, and sign-out
 - PDF upload with a configurable size limit (20 MB by default)
 - PDF validation, text extraction, chunking, and embedding
-- Private per-user document storage
+- Private per-user documents
+- Per-user document and daily question limits
 - Duplicate filename and content detection per user
 - Document listing and deletion using stable document UUIDs
 - RAG question answering with source citations
@@ -30,25 +30,24 @@ Scanned PDFs that contain only page images are not OCR-processed.
 
 ## Required services and configuration
 
-Create a Supabase project and a Groq API key. Configure the Supabase database schema, pgvector RPC, private Storage bucket, RLS policies, and Auth redirect URLs for the deployed application.
+Create a Postgres database with the pgvector extension available, and a Groq API key. The app creates its own tables on first use.
 
 Set these environment variables in the deployment environment:
 
 | Variable | Required | Purpose |
 |---|---|---|
 | `GROQ_API_KEY` | Yes | Groq API access |
-| `SUPABASE_URL` | Yes | Supabase project URL |
-| `SUPABASE_ANON_KEY` | Yes | Supabase publishable key (safe for browser use) |
-| `SUPABASE_BUCKET` | No | Private Storage bucket; defaults to `documind-documents` |
+| `DATABASE_URL` | Yes | Postgres connection string (secret) |
 | `ENVIRONMENT` | Recommended | Set to `production` |
 | `GROQ_MODEL` | No | Generation model; defaults to `openai/gpt-oss-120b` |
 | `MAX_FILE_SIZE_MB` | No | Upload limit; defaults to `20` |
 | `TOP_K` | No | Default retrieval count; defaults to `4` |
 | `LOG_LEVEL` | No | Application log level; defaults to `INFO` |
 | `LOG_FORMAT` | No | `json` or `text`; defaults to `json` |
-| `SUPABASE_TIMEOUT_SECONDS` | No | Supabase request timeout; defaults to `20` |
+| `MAX_DOCUMENTS_PER_USER` | No | Defaults to `20` |
+| `MAX_QUESTIONS_PER_DAY` | No | Per user; defaults to `100` |
 
-Never put a Supabase service-role key, secret key, database password, or user access token in frontend code or commit one to the repository. The browser only receives the Supabase URL and publishable key through `/config`.
+Never commit the connection string or API key. The browser receives neither.
 
 ## Run locally
 
@@ -60,9 +59,7 @@ Never put a Supabase service-role key, secret key, database password, or user ac
 3. Create a `.env` file with the required values:
    ```dotenv
    GROQ_API_KEY=your_groq_api_key
-   SUPABASE_URL=https://your-project-ref.supabase.co
-   SUPABASE_ANON_KEY=your_supabase_publishable_key
-   SUPABASE_BUCKET=documind-documents
+   DATABASE_URL=postgresql://user:password@host/dbname?sslmode=require
    ENVIRONMENT=development
    ```
 4. Start the application:
@@ -71,20 +68,20 @@ Never put a Supabase service-role key, secret key, database password, or user ac
    ```
 5. Open http://localhost:8000.
 
-For local authentication, add your local frontend origin to the Supabase Auth redirect URL allowlist. Use the actual local origin shown by your development server.
-
 ## API overview
 
 Protected endpoints require:
 
 ```http
-Authorization: Bearer <supabase-user-access-token>
+Authorization: Bearer <access_token from /auth/login>
 ```
 
 | Method | Endpoint | Purpose |
 |---|---|---|
 | `GET` | `/health` | Application health check |
-| `GET` | `/config` | Public frontend configuration (Supabase URL and publishable key only) |
+| `POST` | `/auth/signup`, `/auth/login` | Return a session token |
+| `POST` | `/auth/logout` | End the session |
+| `GET` | `/auth/me` | The signed-in user |
 | `POST` | `/upload` | Upload and index a PDF as multipart field `file` |
 | `GET` | `/documents` | List the signed-in user's ready documents |
 | `DELETE` | `/documents/{document_id}` | Delete a document by UUID |
@@ -106,7 +103,7 @@ Interactive API documentation is available at `/docs` when enabled by the deploy
 
 ## Deployment
 
-The repository includes a Dockerfile and is configured for deployment as a Render web service. Configure the environment variables above, use `/health` as the health-check path, and ensure the Supabase project has the required schema, policies, and private bucket before accepting user uploads.
+The repository includes a Dockerfile and is configured for deployment as a Render web service. Configure the environment variables above, and use `/health` as the health-check path.
 
 The current hosted instance is:
 
@@ -114,11 +111,11 @@ https://documind-rag-vled.onrender.com
 
 ## Security notes and known limitations
 
-- Keep the Supabase Storage bucket private.
-- Keep RLS enabled on the document and chunk tables. Policies must enforce ownership using the authenticated user's ID.
-- Do not expose privileged Supabase keys in the browser.
-- Leaked-password protection is a Supabase Auth project setting and depends on the Supabase plan.
-- Rate limiting, per-user quotas, billing, and an administrative console are not yet implemented.
+- Passwords are hashed with scrypt. Only digests of session tokens are stored.
+- Ownership is enforced in every document and search query.
+- Failed logins, new accounts, documents and daily questions are limited.
+- Email addresses are not verified and there is no password reset, because the app sends no email.
+- Billing and an administrative console are not implemented.
 - OCR for scanned/image-only PDFs is not implemented.
 - RAG quality still needs evaluation against a representative question-and-answer dataset.
 - The current Render service uses the free plan; cold starts and resource limits may affect response time.
@@ -130,6 +127,12 @@ Install the development dependencies and run:
 ```bash
 pip install -r requirements-dev.txt
 pytest
+```
+
+The account and document tests need a disposable Postgres database with pgvector. They empty its tables, so never point them at a real one:
+
+```bash
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/documind pytest
 ```
 
 ## License

@@ -9,6 +9,23 @@ generate the Swagger/OpenAPI documentation.
 from pydantic import BaseModel, Field
 
 
+# --- /auth ---
+
+class Credentials(BaseModel):
+    email: str = Field(..., max_length=254)
+    password: str = Field(..., min_length=8, max_length=200)
+
+
+class UserInfo(BaseModel):
+    id: str
+    email: str
+
+
+class SessionResponse(BaseModel):
+    access_token: str
+    user: UserInfo
+
+
 # --- /upload ---
 
 class UploadResponse(BaseModel):
