@@ -37,6 +37,15 @@ def database_unavailable(_: Request, exc: DatabaseUnavailable):
     return JSONResponse({"detail": "The database is not available right now. Please try again."}, 503)
 
 
+@app.middleware("http")
+async def always_check_for_new_page_files(request: Request, call_next):
+    """Browsers may keep the page and its script, but must ask if they changed."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(documents.router)
